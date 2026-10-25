@@ -1,0 +1,12 @@
+# Zig build output and caches
+/.zig-cache/
+/zig-cache/
+/zig-out/
+
+# macOS metadata
+.DS_Store
+
+# Editor temporary files
+*.swp
+*.swo
+*~
