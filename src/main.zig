@@ -3,31 +3,16 @@ const Io = std.Io;
 const Args = @import("args.zig");
 
 const llama2_zig = @import("llama2_zig");
+const Transformer = llama2_zig.Transformer;
 
 pub fn main(init: std.process.Init) !void {
     // This is appropriate for anything that lives as long as the process.
-    const arena: std.mem.Allocator = init.arena.allocator();
+    // const arena: std.mem.Allocator = init.arena.allocator();
 
     // In order to do I/O operations need an `Io` instance.
     const io = init.io;
 
-    var parser = Args.ArgsParser.init(arena);
-    defer parser.deinit();
-
-    try parser.addOption(.{
-        .name = "help",
-        .short_name = "h",
-        .description = "Show this help message",
-        .is_flag = true,
-        .is_required = false,
-    });
-
-    try parser.addPositional(.{
-        .name = "input",
-        .description = "Input file",
-    });
-
-    var args_result = parser.parseProcess(init) catch |err| {
+    var args_result = provideArgsValues(init) catch |err| {
         std.log.err("Error parsing arguments: {any}", .{err});
         return err;
     };
@@ -40,50 +25,120 @@ pub fn main(init: std.process.Init) !void {
     var stdout_file_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const stdout_writer = &stdout_file_writer.interface;
 
-    try llama2_zig.printAnotherMessage(stdout_writer);
+    try stdout_writer.print("Running llama2.zig with the following arguments:\n{f}\n----\n\n", .{args_result});
+    try stdout_writer.flush();
 
-    try stdout_writer.flush(); // Don't forget to flush!
+    var transformer = try Transformer.init(
+        init.io,
+        args_result.getStrOption("checkpoint") orelse "model.bin",
+    );
+    defer transformer.deinit(init.io);
+
+    try stdout_writer.print(
+        "dim={d}, layers={d}, vocab={d}\n",
+        .{
+            transformer.config.dim,
+            transformer.config.n_layers,
+            transformer.config.vocab_size,
+        },
+    );
+
+    const embeddings = transformer.weights.token_embedding_table;
+
+    try stdout_writer.print(
+        "Embedding weights: {d}\n",
+        .{embeddings.len},
+    );
+
+    try stdout_writer.flush();
+}
+
+fn provideArgsValues(init: std.process.Init) !Args.ArgsValues {
+    var parser = Args.ArgsParser.init(init.gpa);
+    defer parser.deinit();
+
+    try parser.addOption(.{
+        .name = "help",
+        .short_name = "h",
+        .description = "Show this help message",
+        .is_flag = true,
+        .is_required = false,
+    });
+
+    try parser.addPositional(.{
+        .name = "checkpoint",
+        .description = "Path to the model checkpoint",
+    });
+
+    try parser.addOption(.{
+        .name = "temperature",
+        .short_name = "t",
+        .description = "Sampling temperature in [0, inf]; 0 = greedy deterministic",
+        .is_required = false,
+        .default_value = "1.0",
+    });
+
+    try parser.addOption(.{
+        .name = "topp",
+        .short_name = "p",
+        .description = "Top-p (nucleus) sampling probability in [0, 1]",
+        .is_required = false,
+        .default_value = "0.9",
+    });
+
+    try parser.addOption(.{
+        .name = "seed",
+        .short_name = "s",
+        .description = "Random seed; 0 = seed with the current time",
+        .is_required = false,
+        .default_value = "0",
+    });
+
+    try parser.addOption(.{
+        .name = "steps",
+        .short_name = "n",
+        .description = "Number of steps to run; 0 = max_seq_len",
+        .is_required = false,
+        .default_value = "256",
+    });
+
+    try parser.addOption(.{
+        .name = "prompt",
+        .short_name = "i",
+        .description = "Input prompt",
+        .is_required = false,
+    });
+
+    try parser.addOption(.{
+        .name = "tokenizer",
+        .short_name = "z",
+        .description = "Path to the tokenizer",
+        .is_required = false,
+        .default_value = "tokenizer.bin",
+    });
+
+    try parser.addOption(.{
+        .name = "mode",
+        .short_name = "m",
+        .description = "Run mode: generate or chat",
+        .is_required = false,
+        .default_value = "generate",
+    });
+
+    try parser.addOption(.{
+        .name = "system-prompt",
+        .short_name = "y",
+        .description = "Optional system prompt in chat mode",
+        .is_required = false,
+    });
+
+    const args_result = parser.parseProcess(init) catch |err| {
+        std.log.err("Error parsing arguments: {any}", .{err});
+        return err;
+    };
+    return args_result;
 }
 
 test {
     _ = Args;
-}
-
-test "simple test" {
-    const gpa = std.testing.allocator;
-    var list: std.ArrayList(i32) = .empty;
-    defer list.deinit(gpa); // Try commenting this out and see if zig detects the memory leak!
-    try list.append(gpa, 42);
-    try std.testing.expectEqual(@as(i32, 42), list.pop());
-}
-
-test "fuzz example" {
-    try std.testing.fuzz({}, testOne, .{});
-}
-
-fn testOne(context: void, smith: *std.testing.Smith) !void {
-    _ = context;
-    // Try command `zig build test --fuzz -Doptimize=ReleaseFast` to see if it manages to fail this test case!
-
-    const gpa = std.testing.allocator;
-    var list: std.ArrayList(u8) = .empty;
-    defer list.deinit(gpa);
-    while (!smith.eos()) switch (smith.value(enum { add_data, dup_data })) {
-        .add_data => {
-            const slice = try list.addManyAsSlice(gpa, smith.value(u4));
-            smith.bytes(slice);
-        },
-        .dup_data => {
-            if (list.items.len == 0) continue;
-            if (list.items.len > std.math.maxInt(u32)) return error.SkipZigTest;
-            const len = smith.valueRangeAtMost(u32, 1, @min(32, list.items.len));
-            const off = smith.valueRangeAtMost(u32, 0, @intCast(list.items.len - len));
-            try list.appendSlice(gpa, list.items[off..][0..len]);
-            try std.testing.expectEqualSlices(
-                u8,
-                list.items[off..][0..len],
-                list.items[list.items.len - len ..],
-            );
-        },
-    };
 }

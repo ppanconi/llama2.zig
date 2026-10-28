@@ -27,11 +27,11 @@ pub const ArgsParser = struct {
         self.positionals.deinit(self.allocator);
     }
 
-    pub fn addOption(self: *ArgsParser, option: ArgOption) !void {
+    pub fn addOption(self: *ArgsParser, comptime option: ArgOption) !void {
         try self.options.put(option.name, option);
     }
 
-    pub fn addPositional(self: *ArgsParser, option: ArgOption) !void {
+    pub fn addPositional(self: *ArgsParser, comptime option: ArgOption) !void {
         try self.positionals.append(self.allocator, option);
     }
 
@@ -141,6 +141,13 @@ pub const ArgsValues = struct {
         if (std.mem.eql(u8, value, "true")) return true;
         if (std.mem.eql(u8, value, "false")) return false;
         return error.InvalidCharacter;
+    }
+
+    pub fn format(self: *const ArgsValues, writer: anytype) !void {
+        var options = self.values.iterator();
+        while (options.next()) |option| {
+            try writer.print("{s}={s}\n", .{ option.key_ptr.*, option.value_ptr.* });
+        }
     }
 };
 
