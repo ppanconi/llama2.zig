@@ -151,6 +151,57 @@ pub const ArgsValues = struct {
     }
 };
 
+// Run with: zig test src/args.zig --test-filter "allocator lifecycle"
+test "allocator lifecycle: parser configuration and returned values" {
+    // Default settings do not induce allocation failures. The wrapper counts
+    // bytes requested from and returned to the underlying testing allocator.
+    var tracking = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const Diagnostics = struct {
+        fn print(stage: []const u8, tracker: *const std.testing.FailingAllocator) void {
+            std.debug.print("{s}: allocated={d}, freed={d}, active={d} bytes\n", .{
+                stage,
+                tracker.allocated_bytes,
+                tracker.freed_bytes,
+                tracker.allocated_bytes - tracker.freed_bytes,
+            });
+        }
+    };
+
+    {
+        // The tracker outlives both the parser and the returned values.
+        var result = parse: {
+            var parser = ArgsParser.init(tracking.allocator());
+            defer parser.deinit();
+
+            Diagnostics.print("After parser.init", &tracking);
+            try std.testing.expectEqual(@as(usize, 0), tracking.allocated_bytes);
+
+            try parser.addOption(.{
+                .name = "temperature",
+                .default_value = "1.0",
+                .is_required = false,
+            });
+            try parser.addPositional(.{ .name = "checkpoint" });
+            Diagnostics.print("After parser configuration", &tracking);
+
+            // String literals need no allocation and outlive both objects.
+            const values = try parser.parseArgs(&.{"model.bin"});
+            Diagnostics.print("After parseArgs (parser + result)", &tracking);
+            break :parse values;
+        };
+        defer result.deinit();
+
+        // Leaving the labeled block ran parser.deinit, but result is alive.
+        Diagnostics.print("After parser.deinit (result remains)", &tracking);
+        try std.testing.expect(tracking.freed_bytes > 0);
+        try std.testing.expect(tracking.allocated_bytes > tracking.freed_bytes);
+        try std.testing.expectEqualStrings("model.bin", result.getStrOption("checkpoint").?);
+    }
+
+    Diagnostics.print("After result.deinit", &tracking);
+    try std.testing.expectEqual(tracking.allocated_bytes, tracking.freed_bytes);
+}
+
 test "integer options distinguish missing, valid, and invalid values" {
     var result = ArgsValues{ .values = std.StringHashMap([]const u8).init(std.testing.allocator) };
     defer result.deinit();
