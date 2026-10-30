@@ -35,6 +35,17 @@ pub fn main(init: std.process.Init) !void {
     );
     defer transformer.deinit(init.io);
 
+    const steps_opt: ?i64 = args_result.getIntOption("steps") catch |err| {
+        std.log.err("Error invalid steps argument: {any}", .{err});
+        return err;
+    };
+    const s = steps_opt orelse 0;
+    const steps: i32 = if (s <= 0 or s > transformer.config.seq_len)
+        transformer.config.seq_len
+    else
+        @intCast(s);
+    _ = steps;
+
     try stdout_writer.print(
         "dim={d}, layers={d}, vocab={d}\n",
         .{
