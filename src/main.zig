@@ -29,6 +29,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout_writer.flush();
 
     var transformer = try Transformer.init(
+        init.gpa,
         init.io,
         args_result.getStrOption("checkpoint") orelse "model.bin",
     );
@@ -99,7 +100,7 @@ fn provideArgsValues(init: std.process.Init) !Args.ArgsValues {
         .short_name = "n",
         .description = "Number of steps to run; 0 = max_seq_len",
         .is_required = false,
-        .default_value = "256",
+        .default_value = "0",
     });
 
     try parser.addOption(.{
@@ -107,6 +108,7 @@ fn provideArgsValues(init: std.process.Init) !Args.ArgsValues {
         .short_name = "i",
         .description = "Input prompt",
         .is_required = false,
+        .default_value = "",
     });
 
     try parser.addOption(.{

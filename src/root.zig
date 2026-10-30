@@ -11,6 +11,18 @@ const Config = extern struct {
     n_kv_heads: i32, // number of key/value heads (can be < query heads because of multiquery)
     vocab_size: i32, // vocabulary size, usually 256 (byte-level)
     seq_len: i32, // max sequence length
+
+    // Expects vocab_size to have already been normalized to a positive value.
+    fn validate(self: Config) !void {
+        if (self.dim <= 0 or self.hidden_dim <= 0 or self.n_layers <= 0 or
+            self.n_heads <= 0 or self.n_kv_heads <= 0 or
+            self.vocab_size <= 0 or self.seq_len <= 0)
+            return error.InvalidCheckpoint;
+
+        if (@mod(self.dim, self.n_heads) != 0 or
+            @mod(self.n_heads, self.n_kv_heads) != 0)
+            return error.InvalidCheckpoint;
+    }
 };
 
 const TransformerWeights = struct {
@@ -52,30 +64,140 @@ const WeightCursor = struct {
     }
 };
 
-// const RunState = struct {
-//     // current wave of activations
-//     x: *f32, // activation at current time stamp (dim,)
-//     xb: *f32, // same, but inside a residual branch (dim,)
-//     xb2: *f32, // an additional buffer just for convenience (dim,)
-//     hb: *f32, // buffer for hidden dimension in the ffn (hidden_dim,)
-//     hb2: *f32, // buffer for hidden dimension in the ffn (hidden_dim,)
-//     q: *f32, // query (dim,)
-//     k: *f32, // key (dim,)
-//     v: *f32, // value (dim,)
-//     att: *f32, // buffer for scores/attention values (n_heads, seq_len)
-//     logits: *f32, // output logits
-//     // kv cache
-//     key_cache: *f32, // (layer, seq_len, dim)
-//     value_cache: *f32, // (layer, seq_len, dim)
-// };
+const RunState = struct {
+    arena: std.heap.ArenaAllocator,
+    x: []f32, // (dim,)
+    xb: []f32, // (dim,)
+    xb2: []f32, // (dim,)
+    hb: []f32, // (hidden_dim,)
+    hb2: []f32, // (hidden_dim,)
+    q: []f32, // (dim,)
+    att: []f32, // (n_heads, seq_len)
+    logits: []f32, // (vocab_size,)
+    key_cache: []f32, // (n_layers, seq_len, kv_dim)
+    value_cache: []f32, // (n_layers, seq_len, kv_dim)
+
+    fn init(allocator: std.mem.Allocator, config: Config) !RunState {
+        try config.validate();
+        const dim: usize = @intCast(config.dim);
+        const hidden_dim: usize = @intCast(config.hidden_dim);
+        const n_layers: usize = @intCast(config.n_layers);
+        const n_heads: usize = @intCast(config.n_heads);
+        const n_kv_heads: usize = @intCast(config.n_kv_heads);
+        const seq_len: usize = @intCast(config.seq_len);
+        const vocab_size: usize = @intCast(config.vocab_size);
+
+        const kv_dim = try std.math.mul(usize, n_kv_heads, dim / n_heads);
+        const layer_cache_len = try std.math.mul(usize, seq_len, kv_dim);
+        const cache_len = try std.math.mul(usize, n_layers, layer_cache_len);
+        const att_len = try std.math.mul(usize, n_heads, seq_len);
+
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+
+        // Allocate through the local arena, but never store its allocator:
+        // its context pointer would become invalid when the arena is moved.
+        const x = try allocZeroed(a, dim);
+        const xb = try allocZeroed(a, dim);
+        const xb2 = try allocZeroed(a, dim);
+        const hb = try allocZeroed(a, hidden_dim);
+        const hb2 = try allocZeroed(a, hidden_dim);
+        const q = try allocZeroed(a, dim);
+        const att = try allocZeroed(a, att_len);
+        const logits = try allocZeroed(a, vocab_size);
+        const key_cache = try allocZeroed(a, cache_len);
+        const value_cache = try allocZeroed(a, cache_len);
+
+        return .{
+            .arena = arena,
+            .x = x,
+            .xb = xb,
+            .xb2 = xb2,
+            .hb = hb,
+            .hb2 = hb2,
+            .q = q,
+            .att = att,
+            .logits = logits,
+            .key_cache = key_cache,
+            .value_cache = value_cache,
+        };
+    }
+
+    fn allocZeroed(allocator: std.mem.Allocator, count: usize) ![]f32 {
+        const buffer = try allocator.alloc(f32, count);
+        @memset(buffer, 0);
+        return buffer;
+    }
+
+    fn deinit(self: *RunState) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+};
+
+const test_config: Config = .{
+    .dim = 8,
+    .hidden_dim = 12,
+    .n_layers = 2,
+    .n_heads = 4,
+    .n_kv_heads = 2,
+    .vocab_size = 16,
+    .seq_len = 3,
+};
+
+fn checkRunState(allocator: std.mem.Allocator) !void {
+    var state = try RunState.init(allocator, test_config);
+    defer state.deinit();
+
+    const lengths = [_]usize{ 8, 8, 8, 12, 12, 8, 12, 16, 24, 24 };
+    const buffers = [_][]f32{
+        state.x, state.xb,  state.xb2,    state.hb,        state.hb2,
+        state.q, state.att, state.logits, state.key_cache, state.value_cache,
+    };
+    for (buffers, lengths) |buffer, len| {
+        try std.testing.expectEqual(len, buffer.len);
+        for (buffer) |value| try std.testing.expectEqual(@as(f32, 0), value);
+    }
+
+    // Both arrays retain their data independently after init returns.
+    state.key_cache[0] = 42;
+    try std.testing.expectEqual(@as(f32, 0), state.value_cache[0]);
+}
+
+test "RunState dimensions, zero initialization, and allocation failure cleanup" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkRunState, .{});
+}
+
+test "RunState rejects invalid configuration and size overflow" {
+    inline for (.{ "dim", "hidden_dim", "n_layers", "n_heads", "n_kv_heads", "vocab_size", "seq_len" }) |field| {
+        var config = test_config;
+        @field(config, field) = -1;
+        try std.testing.expectError(error.InvalidCheckpoint, RunState.init(std.testing.allocator, config));
+        @field(config, field) = 0;
+        try std.testing.expectError(error.InvalidCheckpoint, RunState.init(std.testing.allocator, config));
+    }
+    var config = test_config;
+    config.dim = 9;
+    try std.testing.expectError(error.InvalidCheckpoint, RunState.init(std.testing.allocator, config));
+    config = test_config;
+    config.n_kv_heads = 3;
+    try std.testing.expectError(error.InvalidCheckpoint, RunState.init(std.testing.allocator, config));
+
+    config = test_config;
+    config.dim = 2147483644;
+    config.n_layers = std.math.maxInt(i32);
+    config.seq_len = std.math.maxInt(i32);
+    try std.testing.expectError(error.Overflow, RunState.init(std.testing.allocator, config));
+}
 
 pub const Transformer = struct {
     config: Config,
     weights: TransformerWeights,
-    // state: RunState,
+    state: RunState,
     mapping: File.MemoryMap,
 
-    pub fn init(io: std.Io, checkpoint_path: []const u8) !Transformer {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, checkpoint_path: []const u8) !Transformer {
 
         // file open
         const file = try Io.Dir.cwd().openFile(io, checkpoint_path, .{});
@@ -99,7 +221,11 @@ pub const Transformer = struct {
         var config = config_ptr.*;
 
         const shared_weights = config.vocab_size > 0;
+        // minInt cannot be represented as a positive i32.
+        if (config.vocab_size == std.math.minInt(i32))
+            return error.InvalidCheckpoint;
         config.vocab_size = @intCast(@abs(config.vocab_size));
+        try config.validate();
 
         // I pesi iniziano dopo l'header
         const weights_bytes = mapping.memory[@sizeOf(Config)..];
@@ -121,7 +247,10 @@ pub const Transformer = struct {
             shared_weights,
         );
 
+        const state = try RunState.init(allocator, config);
+
         return .{
+            .state = state,
             .config = config,
             .weights = weights,
             .mapping = mapping,
@@ -129,6 +258,7 @@ pub const Transformer = struct {
     }
 
     pub fn deinit(self: *Transformer, io: std.Io) void {
+        self.state.deinit();
         self.mapping.destroy(io);
     }
 
@@ -137,6 +267,7 @@ pub const Transformer = struct {
         config: Config,
         shared_weights: bool,
     ) !TransformerWeights {
+        try config.validate();
         const dim: usize = @intCast(config.dim);
         const hidden_dim: usize = @intCast(config.hidden_dim);
         const n_layers: usize = @intCast(config.n_layers);
@@ -144,9 +275,6 @@ pub const Transformer = struct {
         const n_kv_heads: usize = @intCast(config.n_kv_heads);
         const vocab_size: usize = @intCast(config.vocab_size);
         const seq_len: usize = @intCast(config.seq_len);
-
-        if (n_heads == 0 or n_kv_heads == 0 or dim % n_heads != 0)
-            return error.InvalidCheckpoint;
 
         const head_size = dim / n_heads;
         const kv_dim = n_kv_heads * head_size;
