@@ -4,6 +4,7 @@ const Args = @import("args.zig");
 
 const llama2_zig = @import("llama2_zig");
 const Transformer = llama2_zig.Transformer;
+const Tokenizer = llama2_zig.Tokenizer;
 
 pub fn main(init: std.process.Init) !void {
     // This is appropriate for anything that lives as long as the process.
@@ -35,6 +36,14 @@ pub fn main(init: std.process.Init) !void {
     );
     defer transformer.deinit(init.io);
 
+    var tokenizer = try Tokenizer.init(
+        init.gpa,
+        io,
+        args_result.getStrOption("tokenizer").?,
+        @intCast(transformer.config.vocab_size),
+    );
+    defer tokenizer.deinit();
+
     const steps_opt: ?i64 = args_result.getIntOption("steps") catch |err| {
         std.log.err("Error invalid steps argument: {any}", .{err});
         return err;
@@ -60,6 +69,11 @@ pub fn main(init: std.process.Init) !void {
     try stdout_writer.print(
         "Embedding weights: {d}\n",
         .{embeddings.len},
+    );
+
+    try stdout_writer.print(
+        "Tokenizer: vocab={d}, max_token_length={d} bytes\n",
+        .{ tokenizer.vocab_size, tokenizer.max_token_length },
     );
 
     try stdout_writer.flush();

@@ -339,3 +339,9 @@ pub const Transformer = struct {
         };
     }
 };
+
+pub const Tokenizer = @import("tokenizer.zig").Tokenizer;
+
+test {
+    _ = @import("tokenizer_test.zig");
+}
