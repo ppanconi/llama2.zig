@@ -341,7 +341,9 @@ pub const Transformer = struct {
 };
 
 pub const Tokenizer = @import("tokenizer.zig").Tokenizer;
+pub const Sampler = @import("sampler.zig").Sampler;
 
 test {
     _ = @import("tokenizer_test.zig");
+    _ = @import("sampler_test.zig");
 }

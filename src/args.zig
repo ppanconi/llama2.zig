@@ -136,6 +136,11 @@ pub const ArgsValues = struct {
         return try std.fmt.parseInt(i64, value, 10);
     }
 
+    pub fn getFloatOption(self: *const ArgsValues, option: []const u8) !?f64 {
+        const value = self.values.get(option) orelse return null;
+        return try std.fmt.parseFloat(f64, value);
+    }
+
     pub fn getBoolOption(self: *const ArgsValues, option: []const u8) !bool {
         const value = self.values.get(option) orelse return false;
         if (std.mem.eql(u8, value, "true")) return true;
@@ -150,6 +155,10 @@ pub const ArgsValues = struct {
         }
     }
 };
+
+test {
+    _ = @import("args_test.zig");
+}
 
 // Run with: zig test src/args.zig --test-filter "allocator lifecycle"
 test "allocator lifecycle: parser configuration and returned values" {

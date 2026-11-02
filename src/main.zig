@@ -5,6 +5,7 @@ const Args = @import("args.zig");
 const llama2_zig = @import("llama2_zig");
 const Transformer = llama2_zig.Transformer;
 const Tokenizer = llama2_zig.Tokenizer;
+const Sampler = llama2_zig.Sampler;
 
 pub fn main(init: std.process.Init) !void {
     // This is appropriate for anything that lives as long as the process.
@@ -44,15 +45,39 @@ pub fn main(init: std.process.Init) !void {
     );
     defer tokenizer.deinit();
 
-    const steps_opt: ?i64 = args_result.getIntOption("steps") catch |err| {
+    var temperature = (args_result.getFloatOption("temperature") catch |err| {
+        std.log.err("Error invalid temperature argument: {any}", .{err});
+        return err;
+    }).?;
+    if (!std.math.isFinite(temperature) or temperature > std.math.floatMax(f32)) {
+        std.log.err("Temperature must be finite and fit in f32", .{});
+        return error.InvalidSampler;
+    }
+    if (temperature < 0) temperature = 0.0;
+
+    var topp = (args_result.getFloatOption("topp") catch |err| {
+        std.log.err("Error invalid topp argument: {any}", .{err});
+        return err;
+    }).?;
+    if (topp < 0 or topp > 1) topp = 0.9;
+
+    var seed = (args_result.getIntOption("seed") catch |err| {
+        std.log.err("Error invalid seed argument: {any}", .{err});
+        return err;
+    }).?;
+    if (seed <= 0) seed = std.Io.Timestamp.now(io, .real).toSeconds();
+
+    var sampler = try Sampler.init(init.gpa, @intCast(transformer.config.vocab_size), @floatCast(temperature), @floatCast(topp), @intCast(seed));
+    defer sampler.deinit();
+
+    const req_steps = (args_result.getIntOption("steps") catch |err| {
         std.log.err("Error invalid steps argument: {any}", .{err});
         return err;
-    };
-    const s = steps_opt orelse 0;
-    const steps: i32 = if (s <= 0 or s > transformer.config.seq_len)
+    }).?;
+    const steps: i32 = if (req_steps <= 0 or req_steps > transformer.config.seq_len)
         transformer.config.seq_len
     else
-        @intCast(s);
+        @intCast(req_steps);
     _ = steps;
 
     try stdout_writer.print(

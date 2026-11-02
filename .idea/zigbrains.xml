@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="BuildScanner">
+    <option name="projects">
+      <list><![CDATA[{
+  "name": null,
+  "version": null,
+  "path": null,
+  "steps": [
+    {
+      "name": "install",
+      "description": "Copy build artifacts to prefix path",
+      "kind": "top_level"
+    },
+    {
+      "name": "uninstall",
+      "description": "Remove build artifacts from prefix path",
+      "kind": "top_level"
+    },
+    {
+      "name": "check",
+      "description": "Check compilation of the app and tests",
+      "kind": "top_level"
+    },
+    {
+      "name": "run",
+      "description": "Run the app",
+      "kind": "top_level"
+    },
+    {
+      "name": "test",
+      "description": "Run tests",
+      "kind": "top_level"
+    }
+  ],
+  "modules": [],
+  "dependencies": []
+}]]></list>
+    </option>
+  </component>
+  <component name="ZigToolchain" toolchain="050d56af-5d38-4049-ae22-df1cbc1ac801" />
+</project>
