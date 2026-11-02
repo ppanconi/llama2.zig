@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Args = @import("args.zig");
+const AppOptions = @import("app_options.zig").AppOptions;
 
 const llama2_zig = @import("llama2_zig");
 const Transformer = llama2_zig.Transformer;
@@ -14,11 +15,7 @@ pub fn main(init: std.process.Init) !void {
     // In order to do I/O operations need an `Io` instance.
     const io = init.io;
 
-    var args_result = provideArgsValues(init) catch |err| {
-        std.log.err("Error parsing arguments: {any}", .{err});
-        return err;
-    };
-    defer args_result.deinit();
+    const options = try provideAppOptions(init);
 
     // Stdout is for the actual output of your application, for example if you
     // are implementing gzip, then only the compressed bytes should be sent to
@@ -27,57 +24,34 @@ pub fn main(init: std.process.Init) !void {
     var stdout_file_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const stdout_writer = &stdout_file_writer.interface;
 
-    try stdout_writer.print("Running llama2.zig with the following arguments:\n{f}\n----\n\n", .{args_result});
+    try stdout_writer.print("Running llama2.zig with the following arguments:\n{f}\n----\n\n", .{options});
     try stdout_writer.flush();
 
     var transformer = try Transformer.init(
         init.gpa,
         init.io,
-        args_result.getStrOption("checkpoint") orelse "model.bin",
+        options.checkpoint,
     );
     defer transformer.deinit(init.io);
 
     var tokenizer = try Tokenizer.init(
         init.gpa,
         io,
-        args_result.getStrOption("tokenizer").?,
+        options.tokenizer,
         @intCast(transformer.config.vocab_size),
     );
     defer tokenizer.deinit();
 
-    var temperature = (args_result.getFloatOption("temperature") catch |err| {
-        std.log.err("Error invalid temperature argument: {any}", .{err});
-        return err;
-    }).?;
-    if (!std.math.isFinite(temperature) or temperature > std.math.floatMax(f32)) {
-        std.log.err("Temperature must be finite and fit in f32", .{});
-        return error.InvalidSampler;
-    }
-    if (temperature < 0) temperature = 0.0;
-
-    var topp = (args_result.getFloatOption("topp") catch |err| {
-        std.log.err("Error invalid topp argument: {any}", .{err});
-        return err;
-    }).?;
-    if (topp < 0 or topp > 1) topp = 0.9;
-
-    var seed = (args_result.getIntOption("seed") catch |err| {
-        std.log.err("Error invalid seed argument: {any}", .{err});
-        return err;
-    }).?;
-    if (seed <= 0) seed = std.Io.Timestamp.now(io, .real).toSeconds();
-
-    var sampler = try Sampler.init(init.gpa, @intCast(transformer.config.vocab_size), @floatCast(temperature), @floatCast(topp), @intCast(seed));
+    var sampler = try Sampler.init(
+        init.gpa,
+        @intCast(transformer.config.vocab_size),
+        options.temperature,
+        options.topp,
+        options.seed,
+    );
     defer sampler.deinit();
 
-    const req_steps = (args_result.getIntOption("steps") catch |err| {
-        std.log.err("Error invalid steps argument: {any}", .{err});
-        return err;
-    }).?;
-    const steps: i32 = if (req_steps <= 0 or req_steps > transformer.config.seq_len)
-        transformer.config.seq_len
-    else
-        @intCast(req_steps);
+    const steps = options.stepsForModel(transformer.config.seq_len);
     _ = steps;
 
     try stdout_writer.print(
@@ -104,7 +78,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout_writer.flush();
 }
 
-fn provideArgsValues(init: std.process.Init) !Args.ArgsValues {
+fn provideAppOptions(init: std.process.Init) !AppOptions {
     var parser = Args.ArgsParser.init(init.gpa);
     defer parser.deinit();
 
@@ -184,13 +158,21 @@ fn provideArgsValues(init: std.process.Init) !Args.ArgsValues {
         .is_required = false,
     });
 
-    const args_result = parser.parseProcess(init) catch |err| {
-        std.log.err("Error parsing arguments: {any}", .{err});
+    var values = try parser.parseProcess(init);
+    defer values.deinit();
+    return AppOptions.fromValues(&values, std.Io.Timestamp.now(init.io, .real).toSeconds()) catch |err| {
+        switch (err) {
+            error.InvalidTemperature => std.log.err("Invalid --temperature: expected a finite number in [0, {d}]", .{std.math.floatMax(f32)}),
+            error.InvalidTopp => std.log.err("Invalid --topp: expected a finite number in [0, 1]", .{}),
+            error.InvalidSeed => std.log.err("Invalid --seed: expected an integer in [0, 9223372036854775807]; 0 uses the current time", .{}),
+            error.InvalidSteps => std.log.err("Invalid --steps: expected an integer in [0, 9223372036854775807]; 0 uses the model's sequence length", .{}),
+            else => std.log.err("Error parsing arguments: {any}", .{err}),
+        }
         return err;
     };
-    return args_result;
 }
 
 test {
-    _ = Args;
+    _ = @import("args_test.zig");
+    _ = @import("app_options_test.zig");
 }
