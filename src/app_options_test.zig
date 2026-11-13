@@ -72,3 +72,10 @@ test "AppOptions rejects invalid numeric arguments before loading the model" {
     try values.values.put("steps", "0");
     try testing.expectError(error.InvalidSeed, AppOptions.fromValues(&values, 0));
 }
+
+test "AppOptions rejects unknown run modes" {
+    var values = try defaultValues();
+    defer values.deinit();
+    try values.values.put("mode", "typo");
+    try testing.expectError(error.InvalidMode, AppOptions.fromValues(&values, 1234));
+}

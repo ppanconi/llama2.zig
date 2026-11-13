@@ -2,6 +2,50 @@ const std = @import("std");
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const testing = std.testing;
 const io = testing.io;
+const fixtures = @import("test_fixtures.zig");
+
+fn checkEncoding(allocator: std.mem.Allocator) !void {
+    var tokenizer = try fixtures.tokenizer(allocator);
+    defer tokenizer.deinit();
+    const tokens = try tokenizer.encode(allocator, "abc", true, true);
+    defer allocator.free(tokens);
+    try testing.expectEqualSlices(usize, &.{ 1, 265, 2 }, tokens);
+}
+
+test "Tokenizer BPE merges preserve BOS and EOS and clean up every allocation failure" {
+    try testing.checkAllAllocationFailures(testing.allocator, checkEncoding, .{});
+}
+
+test "Tokenizer chooses the highest scoring pair before lower scoring overlapping pairs" {
+    var tokenizer = try fixtures.tokenizer(testing.allocator);
+    defer tokenizer.deinit();
+    tokenizer.vocab_scores[264] = 100; // Prefer bc over ab; no " bc" token exists.
+    tokenizer.vocab_scores[267] = -1e11; // Disable abc so the first merge remains visible.
+    const tokens = try tokenizer.encode(testing.allocator, "abc", false, false);
+    defer testing.allocator.free(tokens);
+    try testing.expectEqualSlices(usize, &.{ 259, 260, 264 }, tokens);
+}
+
+test "Tokenizer round trips known UTF-8 and byte fallback with BOS prefix stripping" {
+    var tokenizer = try fixtures.tokenizer(testing.allocator);
+    defer tokenizer.deinit();
+    const text = "abcé€";
+    const tokens = try tokenizer.encode(testing.allocator, text, true, false);
+    defer testing.allocator.free(tokens);
+    var decoded: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer decoded.deinit();
+    var previous: usize = 1;
+    for (tokens[1..]) |token| {
+        try decoded.writer.writeAll(try tokenizer.decode(previous, token));
+        previous = token;
+    }
+    try testing.expectEqualStrings(text, decoded.written());
+    try testing.expectEqualStrings("\x00", try tokenizer.decode(0, 3));
+    try testing.expectError(error.InvalidToken, tokenizer.decode(0, tokenizer.vocab_size));
+    const empty = try tokenizer.encode(testing.allocator, "", true, false);
+    defer testing.allocator.free(empty);
+    try testing.expectEqualSlices(usize, &.{1}, empty);
+}
 
 // Handwritten binary fixture, independent of the implementation's reader.
 // Format (little-endian, 4-byte integers and floats):

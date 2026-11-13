@@ -191,26 +191,6 @@ test "sample_argmax handles negative logits and keeps the first tied maximum" {
     try std.testing.expectEqualSlices(f32, &original, &logits);
 }
 
-test "softmax handles zero maxima and large logit differences" {
-    var equal = [_]f32{ 0, 0, 0, 0 };
-    try Sampler.softmax(&equal);
-    try std.testing.expectEqualSlices(f32, &.{ 0.25, 0.25, 0.25, 0.25 }, &equal);
-
-    var separated = [_]f32{ -1000, 0, 1000 };
-    try Sampler.softmax(&separated);
-    try std.testing.expectEqualSlices(f32, &.{ 0, 0, 1 }, &separated);
-}
-
-test "softmax rejects nonfinite logits before modifying any element" {
-    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |invalid| {
-        var logits = [_]f32{ 1, 2, invalid };
-        const before: [3]u32 = @bitCast(logits);
-        try std.testing.expectError(error.InvalidLogits, Sampler.softmax(&logits));
-        const after: [3]u32 = @bitCast(logits);
-        try std.testing.expectEqualSlices(u32, &before, &after);
-    }
-}
-
 test "sample_mult skips zero mass and uses strict cumulative boundaries" {
     var probabilities = [_]f32{ 0, 0.25, 0, 0.5, 0.25 };
     try std.testing.expectEqual(@as(usize, 1), Sampler.sample_mult(&probabilities, 0));

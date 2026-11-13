@@ -7,6 +7,7 @@ const llama2_zig = @import("llama2_zig");
 const Transformer = llama2_zig.Transformer;
 const Tokenizer = llama2_zig.Tokenizer;
 const Sampler = llama2_zig.Sampler;
+const Runner = llama2_zig.Runner;
 
 pub fn main(init: std.process.Init) !void {
     // This is appropriate for anything that lives as long as the process.
@@ -24,16 +25,16 @@ pub fn main(init: std.process.Init) !void {
     var stdout_file_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const stdout_writer = &stdout_file_writer.interface;
 
-    try stdout_writer.print("Running llama2.zig with the following arguments:\n{f}\n----\n\n", .{options});
-    try stdout_writer.flush();
-
+    const model_start = Io.Clock.awake.now(io);
     var transformer = try Transformer.init(
         init.gpa,
         init.io,
         options.checkpoint,
     );
     defer transformer.deinit(init.io);
+    const model_ns = model_start.durationTo(Io.Clock.awake.now(io)).toNanoseconds();
 
+    const tokenizer_start = Io.Clock.awake.now(io);
     var tokenizer = try Tokenizer.init(
         init.gpa,
         io,
@@ -41,6 +42,7 @@ pub fn main(init: std.process.Init) !void {
         @intCast(transformer.config.vocab_size),
     );
     defer tokenizer.deinit();
+    const tokenizer_ns = tokenizer_start.durationTo(Io.Clock.awake.now(io)).toNanoseconds();
 
     var sampler = try Sampler.init(
         init.gpa,
@@ -51,31 +53,30 @@ pub fn main(init: std.process.Init) !void {
     );
     defer sampler.deinit();
 
-    const steps = options.stepsForModel(transformer.config.seq_len);
-    _ = steps;
+    var stdin_buffer: [4096]u8 = undefined;
+    var stdin_reader = Io.File.stdin().reader(io, &stdin_buffer);
+    var runner = Runner{
+        .allocator = init.gpa,
+        .io = io,
+        .transformer = &transformer,
+        .tokenizer = &tokenizer,
+        .sampler = &sampler,
+    };
+    try runner.run(.{
+        .mode = options.mode,
+        .prompt = options.prompt,
+        .system_prompt = options.system_prompt,
+        .steps = @intCast(options.stepsForModel(transformer.config.seq_len)),
+    }, &stdin_reader.interface, stdout_writer);
 
-    try stdout_writer.print(
-        "dim={d}, layers={d}, vocab={d}\n",
-        .{
-            transformer.config.dim,
-            transformer.config.n_layers,
-            transformer.config.vocab_size,
-        },
-    );
-
-    const embeddings = transformer.weights.token_embedding_table;
-
-    try stdout_writer.print(
-        "Embedding weights: {d}\n",
-        .{embeddings.len},
-    );
-
-    try stdout_writer.print(
-        "Tokenizer: vocab={d}, max_token_length={d} bytes\n",
-        .{ tokenizer.vocab_size, tokenizer.max_token_length },
-    );
-
-    try stdout_writer.flush();
+    var stderr_buffer: [2048]u8 = undefined;
+    var stderr_writer = Io.File.Writer.init(.stderr(), io, &stderr_buffer);
+    try stderr_writer.interface.print("[perf] load: model={d:.2} ms, tokenizer={d:.2} ms\n", .{
+        @as(f64, @floatFromInt(model_ns)) / std.time.ns_per_ms,
+        @as(f64, @floatFromInt(tokenizer_ns)) / std.time.ns_per_ms,
+    });
+    try runner.stats.report(&stderr_writer.interface);
+    try stderr_writer.interface.flush();
 }
 
 fn provideAppOptions(init: std.process.Init) !AppOptions {
@@ -162,6 +163,7 @@ fn provideAppOptions(init: std.process.Init) !AppOptions {
     defer values.deinit();
     return AppOptions.fromValues(&values, std.Io.Timestamp.now(init.io, .real).toSeconds()) catch |err| {
         switch (err) {
+            error.InvalidMode => std.log.err("Invalid --mode: expected generate or chat", .{}),
             error.InvalidTemperature => std.log.err("Invalid --temperature: expected a finite number in [0, {d}]", .{std.math.floatMax(f32)}),
             error.InvalidTopp => std.log.err("Invalid --topp: expected a finite number in [0, 1]", .{}),
             error.InvalidSeed => std.log.err("Invalid --seed: expected an integer in [0, 9223372036854775807]; 0 uses the current time", .{}),

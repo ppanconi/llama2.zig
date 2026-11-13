@@ -31,6 +31,8 @@ pub const AppOptions = struct {
 
         const req_steps = (values.getIntOption("steps") catch return error.InvalidSteps).?;
         if (req_steps < 0) return error.InvalidSteps;
+        const mode = values.getStrOption("mode").?;
+        if (!std.mem.eql(u8, mode, "generate") and !std.mem.eql(u8, mode, "chat")) return error.InvalidMode;
         return .{
             .checkpoint = values.getStrOption("checkpoint").?,
             .tokenizer = values.getStrOption("tokenizer").?,
@@ -39,7 +41,7 @@ pub const AppOptions = struct {
             .seed = @intCast(seed),
             .steps = req_steps,
             .prompt = values.getStrOption("prompt").?,
-            .mode = values.getStrOption("mode").?,
+            .mode = mode,
             .system_prompt = values.getStrOption("system-prompt"),
             .help = try values.getBoolOption("help"),
         };

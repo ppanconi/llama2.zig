@@ -1,4 +1,5 @@
 const std = @import("std");
+const math = @import("math.zig");
 
 pub const Sampler = struct {
     allocator: std.mem.Allocator,
@@ -62,7 +63,7 @@ pub const Sampler = struct {
             return sample_argmax(logits);
         } else {
             for (logits) |*l| l.* /= self.temperature;
-            try softmax(logits);
+            math.softmax(logits);
             const rand = random_f32(&self.rng_state);
             if (self.topp <= 0 or self.topp >= 1) {
                 return sample_mult(logits, rand);
@@ -152,17 +153,5 @@ pub const Sampler = struct {
             }
         }
         return max_id;
-    }
-
-    pub fn softmax(logits: []f32) SampleError!void {
-        const max_v = logits[try sample_argmax(logits)];
-        var sum: f32 = 0;
-        for (logits) |*l| {
-            l.* = @exp(l.* - max_v);
-            sum += l.*;
-        }
-        for (logits) |*l| {
-            l.* /= sum;
-        }
     }
 };

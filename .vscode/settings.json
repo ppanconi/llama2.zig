@@ -1,4 +1,8 @@
 {
     "zig.zls.enabled": "on",
-    "zig.buildOnSaveProvider": "zls"
+    "zig.buildOnSaveProvider": "zls",
+    "cSpell.words": [
+        "memcpy",
+        "rmsnorm"
+    ]
 }

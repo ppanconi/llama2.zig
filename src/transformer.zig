@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const File = Io.File;
+const math = @import("math.zig");
 
 pub const Config = extern struct {
     dim: i32, // transformer dimension
@@ -199,6 +200,157 @@ pub const Transformer = struct {
             .weights = weights,
             .mapping = mapping,
         };
+    }
+
+    /// Compute logits for a token at the given position, updating the KV cache.
+    /// The returned slice borrows state.logits and is overwritten by the next call.
+    pub fn forward(self: *Transformer, token: usize, position: usize) error{ InvalidToken, InvalidPosition }![]f32 {
+        if (token >= self.config.vocab_size) return error.InvalidToken;
+        if (position >= self.config.seq_len) return error.InvalidPosition;
+        const dim: usize = @intCast(self.config.dim);
+        const hidden_dim: usize = @intCast(self.config.hidden_dim);
+        const n_heads: usize = @intCast(self.config.n_heads);
+        const n_kv_heads: usize = @intCast(self.config.n_kv_heads);
+        const n_layers: usize = @intCast(self.config.n_layers);
+        const seq_len: usize = @intCast(self.config.seq_len);
+        const x = self.state.x;
+        const embeddings_table = self.weights.token_embedding_table;
+        const head_size = dim / n_heads;
+        const kv_dim = n_kv_heads * head_size;
+
+        const token_vector = embeddings_table[token * dim ..][0..dim];
+        @memcpy(x, token_vector);
+
+        for (0..n_layers) |l| {
+            math.rmsnorm(self.state.xb, x, self.weights.rms_att_weight[dim * l ..][0..dim]);
+            const loff = l * seq_len * kv_dim;
+            const start_i = loff + position * kv_dim;
+            const k = self.state.key_cache[start_i..][0..kv_dim];
+            const v = self.state.value_cache[start_i..][0..kv_dim];
+
+            // Compute attention queries and keys using this layer's matrices.
+            math.matmul(self.state.q, self.state.xb, self.weights.wq[l * dim * dim ..][0 .. dim * dim]);
+            math.matmul(k, self.state.xb, self.weights.wk[l * kv_dim * dim ..][0 .. kv_dim * dim]);
+            math.matmul(v, self.state.xb, self.weights.wv[l * kv_dim * dim ..][0 .. kv_dim * dim]);
+
+            var i: usize = 0;
+            while (i < dim) : (i += 2) {
+                const head_dim = i % head_size;
+                const freq = 1.0 / std.math.pow(
+                    f32,
+                    10000.0,
+                    @as(f32, @floatFromInt(head_dim)) /
+                        @as(f32, @floatFromInt(head_size)),
+                );
+                const angle = @as(f32, @floatFromInt(position)) * freq;
+                const fcr = @cos(angle); // f32
+                const fci = @sin(angle); // f32
+                const rotn: usize = if (i < kv_dim) 2 else 1; // how many vectors? 2 = q & k, 1 = q only
+                for (0..rotn) |r| {
+                    const vec = if (r == 0) self.state.q else k; // the vector to rotate (query or key)
+                    const v0 = vec[i];
+                    const v1 = vec[i + 1];
+                    vec[i] = v0 * fcr - v1 * fci;
+                    vec[i + 1] = v0 * fci + v1 * fcr;
+                }
+            }
+
+            // multihead attention. iterate over all heads
+            const kv_mul = n_heads / n_kv_heads;
+            for (0..n_heads) |h| {
+                // Query and attention scores for this head.
+                const q_head = self.state.q[h * head_size ..][0..head_size];
+                const att = self.state.att[h * seq_len ..][0 .. position + 1];
+                const kv_head_offset = (h / kv_mul) * head_size;
+
+                // Compare the current query with all keys up to the current position.
+                for (0..position + 1) |t| {
+                    const start = loff + t * kv_dim + kv_head_offset;
+                    const k_head = self.state.key_cache[start..][0..head_size];
+
+                    var score: f32 = 0;
+                    for (q_head, k_head) |query, key| {
+                        score += query * key;
+                    }
+                    att[t] = score / @sqrt(@as(f32, @floatFromInt(head_size)));
+                }
+
+                math.softmax(att);
+
+                // Combine the cached values using the attention weights.
+                const xb_head = self.state.xb[h * head_size ..][0..head_size];
+                @memset(xb_head, 0);
+
+                for (att, 0..) |weight, t| {
+                    const start = loff + t * kv_dim + kv_head_offset;
+                    const v_head = self.state.value_cache[start..][0..head_size];
+
+                    for (xb_head, v_head) |*output, value| {
+                        output.* += weight * value;
+                    }
+                }
+            }
+
+            // Project the attention output back to the model dimension.
+            math.matmul(
+                self.state.xb2,
+                self.state.xb,
+                self.weights.wo[l * dim * dim ..][0 .. dim * dim],
+            );
+
+            // Attention residual connection.
+            for (x, self.state.xb2) |*value, attention| {
+                value.* += attention;
+            }
+
+            // Normalize the input to the feed-forward network.
+            math.rmsnorm(
+                self.state.xb,
+                x,
+                self.weights.rms_ffn_weight[l * dim ..][0..dim],
+            );
+
+            // Compute the two feed-forward branches.
+            const ffn_offset = l * dim * hidden_dim;
+            const ffn_size = dim * hidden_dim;
+
+            math.matmul(
+                self.state.hb,
+                self.state.xb,
+                self.weights.w1[ffn_offset..][0..ffn_size],
+            );
+            math.matmul(
+                self.state.hb2,
+                self.state.xb,
+                self.weights.w3[ffn_offset..][0..ffn_size],
+            );
+
+            // SwiGLU: silu(w1(x)) * w3(x).
+            for (self.state.hb, self.state.hb2) |*value, gate| {
+                value.* *= 1.0 / (1.0 + @exp(-value.*));
+                value.* *= gate;
+            }
+
+            // Project from hidden_dim back to dim.
+            math.matmul(
+                self.state.xb,
+                self.state.hb,
+                self.weights.w2[ffn_offset..][0..ffn_size],
+            );
+
+            // Feed-forward residual connection.
+            for (x, self.state.xb) |*value, feed_forward| {
+                value.* += feed_forward;
+            }
+        }
+
+        // Final normalization, in place.
+        math.rmsnorm(x, x, self.weights.rms_final_weight);
+
+        // Project to one logit per vocabulary token.
+        math.matmul(self.state.logits, x, self.weights.wcls);
+
+        return self.state.logits;
     }
 
     pub fn deinit(self: *Transformer, io: std.Io) void {
