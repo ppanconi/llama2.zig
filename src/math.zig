@@ -31,12 +31,39 @@ pub fn softmax(values: []f32) void {
 
 /// Matrix-vector multiplication: weights (output.len, input.len) @ input.
 /// Weights are row-major. Output must not overlap input or weights.
+/// SIMD multiplies four elements at a time; sums retain scalar left-to-right
+/// order so vectorization does not change floating-point rounding.
 pub fn matmul(output: []f32, input: []const f32, weights: []const f32) void {
     std.debug.assert(weights.len == output.len * input.len);
+    const Vec = @Vector(4, f32);
     for (output, 0..) |*result, row| {
+        const row_weights = weights[row * input.len ..][0..input.len];
         var sum: f32 = 0;
-        for (input, weights[row * input.len ..][0..input.len]) |value, weight| {
-            sum += weight * value;
+        var i: usize = 0;
+
+        // Unroll four vectors to amortize loop overhead and overlap loads.
+        const block_end = input.len - input.len % 16;
+        while (i < block_end) : (i += 16) {
+            inline for (0..4) |group| {
+                const start = i + group * 4;
+                const values: Vec = input[start..][0..4].*;
+                const coefficients: Vec = row_weights[start..][0..4].*;
+                const products = coefficients * values;
+                inline for (0..4) |lane| sum += products[lane];
+            }
+        }
+
+        const vector_end = input.len - input.len % 4;
+        while (i < vector_end) : (i += 4) {
+            const values: Vec = input[i..][0..4].*;
+            const coefficients: Vec = row_weights[i..][0..4].*;
+            const products = coefficients * values;
+            inline for (0..4) |lane| sum += products[lane];
+        }
+
+        // Handle dimensions that are not multiples of the SIMD width.
+        while (i < input.len) : (i += 1) {
+            sum += row_weights[i] * input[i];
         }
         result.* = sum;
     }
